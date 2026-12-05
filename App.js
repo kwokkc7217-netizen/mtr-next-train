@@ -27,6 +27,7 @@ import {
   lineName,
 } from './lib/nearby';
 import {
+  MAX_PINS,
   addPin,
   isPinned,
   loadPinned,
@@ -536,7 +537,7 @@ function NearbyRow({ item, pinned, onPress, onTogglePin }) {
 }
 
 // ---- 附近 tab ----
-function NearbyTab({ location, locState, locError, onRequestLocation, onDemoLocation, pinned, onTogglePin }) {
+function NearbyTab({ location, locState, locError, onRequestLocation, onDemoLocation, pinned, onTogglePin, pinLimitHit }) {
   const [selected, setSelected] = useState(null);
 
   const nearby = useMemo(
@@ -619,6 +620,9 @@ function NearbyTab({ location, locState, locError, onRequestLocation, onDemoLoca
           <Text style={styles.relocateText}>重新定位</Text>
         </TouchableOpacity>
       </View>
+      {pinLimitHit ? (
+        <Text style={styles.limitNote}>最多 pin 30 個 — 刪走一個自選車站先可以再 pin。</Text>
+      ) : null}
       {nearby.length === 0 && fallback.length > 0 ? (
         <Text style={styles.fallbackNote}>500 米內冇車站，顯示 2 公里內最近嘅：</Text>
       ) : null}
@@ -645,35 +649,37 @@ function NearbyTab({ location, locState, locError, onRequestLocation, onDemoLoca
   );
 }
 
-// ---- 自選 tab：pinned 嘅車站，按儲存次序排，可以調位 ----
+// ---- 自選 tab：pinned 嘅車站，accordion 式展開班次板，按儲存次序排，可以調位 ----
 // 距離係 pin 嗰陣嘅數，之後可能過時，所以呢個 tab 唔顯示距離。
-function FavoritesTab({ pinned, onTogglePin, onMove }) {
-  const [selectedKey, setSelectedKey] = useState(null);
-  const selected = selectedKey
-    ? pinned.find((p) => pinKey(p) === selectedKey)
-    : null;
+function FavoritesTab({ pinned, onDelete, onMove }) {
+  // 預設全部展開
+  const [expandedKeys, setExpandedKeys] = useState(() => new Set(pinned.map(pinKey)));
+  const prevKeysRef = useRef(new Set(pinned.map(pinKey)));
 
-  if (selected) {
-    const color = MODE_COLOR[selected.kind];
-    return (
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
-        <TouchableOpacity onPress={() => setSelectedKey(null)} activeOpacity={0.7}>
-          <Text style={styles.backLink}>‹ 返回自選車站</Text>
-        </TouchableOpacity>
-        <View style={styles.detailHead}>
-          <View style={[styles.modeBadge, { backgroundColor: color }]}>
-            <Text style={styles.modeBadgeText}>{MODE_LABEL[selected.kind]}</Text>
-          </View>
-          <View style={styles.nearbyMiddle}>
-            <Text style={styles.detailName}>{selected.name}</Text>
-            <Text style={styles.nearbySub}>{nearbySub(selected)}</Text>
-          </View>
-        </View>
-        <StopBoard stop={selected} />
-        <Text style={styles.footer}>{FOOTER_TEXT}</Text>
-      </ScrollView>
-    );
-  }
+  // 新 pin 嘅站預設展開；刪咗嘅站由展開集合移除。
+  // 用 ref 記住上一次嘅 keys，咁用戶手動收起咗嘅行唔會因為其他改動而重新展開。
+  useEffect(() => {
+    const prevKeys = prevKeysRef.current;
+    const nowKeys = new Set(pinned.map(pinKey));
+    setExpandedKeys((prev) => {
+      const next = new Set(prev);
+      for (const k of nowKeys) if (!prevKeys.has(k)) next.add(k);
+      for (const k of [...next]) if (!nowKeys.has(k)) next.delete(k);
+      return next;
+    });
+    prevKeysRef.current = nowKeys;
+  }, [pinned]);
+
+  const toggleExpand = (key) => {
+    setExpandedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+  const expandAll = () => setExpandedKeys(new Set(pinned.map(pinKey)));
+  const collapseAll = () => setExpandedKeys(new Set());
 
   return (
     <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
@@ -684,51 +690,71 @@ function FavoritesTab({ pinned, onTogglePin, onMove }) {
           </Text>
         </View>
       ) : (
-        pinned.map((item, index) => {
-          const color = MODE_COLOR[item.kind];
-          return (
-            <View key={pinKey(item)} style={styles.nearbyRow}>
-              <TouchableOpacity
-                style={styles.nearbyMain}
-                onPress={() => setSelectedKey(pinKey(item))}
-                activeOpacity={0.7}
-              >
-                <View style={[styles.modeBadge, { backgroundColor: color }]}>
-                  <Text style={styles.modeBadgeText}>{MODE_LABEL[item.kind]}</Text>
+        <>
+          <View style={styles.favToolbar}>
+            <TouchableOpacity style={styles.toolButton} onPress={expandAll} activeOpacity={0.7}>
+              <Text style={styles.toolButtonText}>全部展開</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.toolButton} onPress={collapseAll} activeOpacity={0.7}>
+              <Text style={styles.toolButtonText}>全部收起</Text>
+            </TouchableOpacity>
+          </View>
+          {pinned.map((item, index) => {
+            const color = MODE_COLOR[item.kind];
+            const key = pinKey(item);
+            const expanded = expandedKeys.has(key);
+            return (
+              <View key={key} style={styles.favCard}>
+                <View style={styles.favHeader}>
+                  <TouchableOpacity
+                    style={styles.nearbyMain}
+                    onPress={() => toggleExpand(key)}
+                    activeOpacity={0.7}
+                  >
+                    <View style={[styles.modeBadge, { backgroundColor: color }]}>
+                      <Text style={styles.modeBadgeText}>{MODE_LABEL[item.kind]}</Text>
+                    </View>
+                    <View style={styles.nearbyMiddle}>
+                      <Text style={styles.nearbyName}>{item.name}</Text>
+                      <Text style={styles.nearbySub}>{nearbySub(item)}</Text>
+                    </View>
+                    <Text style={styles.chevron}>{expanded ? '▾' : '▸'}</Text>
+                  </TouchableOpacity>
+                  <View style={styles.favButtons}>
+                    <TouchableOpacity
+                      style={styles.moveButton}
+                      onPress={() => onMove(index, -1)}
+                      disabled={index === 0}
+                      activeOpacity={0.7}
+                    >
+                      <Text style={[styles.moveText, index === 0 && styles.moveTextDisabled]}>↑</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.moveButton}
+                      onPress={() => onMove(index, 1)}
+                      disabled={index === pinned.length - 1}
+                      activeOpacity={0.7}
+                    >
+                      <Text style={[styles.moveText, index === pinned.length - 1 && styles.moveTextDisabled]}>↓</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.deleteButton}
+                      onPress={() => onDelete(item)}
+                      activeOpacity={0.7}
+                    >
+                      <Text style={styles.deleteText}>🗑️</Text>
+                    </TouchableOpacity>
+                  </View>
                 </View>
-                <View style={styles.nearbyMiddle}>
-                  <Text style={styles.nearbyName}>{item.name}</Text>
-                  <Text style={styles.nearbySub}>{nearbySub(item)}</Text>
-                </View>
-              </TouchableOpacity>
-              <View style={styles.favButtons}>
-                <TouchableOpacity
-                  style={styles.moveButton}
-                  onPress={() => onMove(index, -1)}
-                  disabled={index === 0}
-                  activeOpacity={0.7}
-                >
-                  <Text style={[styles.moveText, index === 0 && styles.moveTextDisabled]}>↑</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.moveButton}
-                  onPress={() => onMove(index, 1)}
-                  disabled={index === pinned.length - 1}
-                  activeOpacity={0.7}
-                >
-                  <Text style={[styles.moveText, index === pinned.length - 1 && styles.moveTextDisabled]}>↓</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.pinButton, styles.pinButtonPinned]}
-                  onPress={() => onTogglePin(item)}
-                  activeOpacity={0.7}
-                >
-                  <Text style={[styles.pinText, styles.pinTextActive]}>📌</Text>
-                </TouchableOpacity>
+                {expanded ? (
+                  <View style={styles.favBoard}>
+                    <StopBoard stop={item} />
+                  </View>
+                ) : null}
               </View>
-            </View>
-          );
-        })
+            );
+          })}
+        </>
       )}
       <Text style={styles.footer}>{FOOTER_TEXT}</Text>
     </ScrollView>
@@ -737,23 +763,50 @@ function FavoritesTab({ pinned, onTogglePin, onMove }) {
 
 // ---- 主程式：附近 + 自選 tab（港鐵 tab 用 SHOW_MTR_TAB 隱藏咗） ----
 export default function App() {
-  const [tab, setTab] = useState('nearby');
+  // tab 係 null 代表 pinned 未 load 完 — 等 load 完先決定預設 tab：
+  // 有自選就去自選，冇就去附近，咁開 app 唔會見到 tab 閃一下。
+  const [tab, setTab] = useState(null);
   const [location, setLocation] = useState(null);
   const [locState, setLocState] = useState('idle');
   const [locError, setLocError] = useState(null);
   const [pinned, setPinned] = useState([]);
+  const [pinLimitHit, setPinLimitHit] = useState(false);
+  const pinLimitTimer = useRef(null);
 
   useEffect(() => {
-    loadPinned().then(setPinned);
-  }, []);
-
-  const togglePin = useCallback(async (item) => {
-    setPinned((prev) => {
-      const next = isPinned(prev, item) ? removePin(prev, item) : addPin(prev, item);
-      savePinned(next);
-      return next;
+    loadPinned().then((list) => {
+      setPinned(list);
+      setTab(list.length > 0 ? 'favorites' : 'nearby');
     });
   }, []);
+
+  useEffect(
+    () => () => {
+      if (pinLimitTimer.current) clearTimeout(pinLimitTimer.current);
+    },
+    [],
+  );
+
+  const togglePin = useCallback(
+    (item) => {
+      if (isPinned(pinned, item)) {
+        const next = removePin(pinned, item);
+        setPinned(next);
+        savePinned(next);
+        setPinLimitHit(false);
+      } else if (pinned.length >= MAX_PINS) {
+        setPinLimitHit(true);
+        if (pinLimitTimer.current) clearTimeout(pinLimitTimer.current);
+        pinLimitTimer.current = setTimeout(() => setPinLimitHit(false), 5000);
+      } else {
+        const next = addPin(pinned, item);
+        setPinned(next);
+        savePinned(next);
+        setPinLimitHit(false);
+      }
+    },
+    [pinned],
+  );
 
   const movePinned = useCallback(async (index, dir) => {
     setPinned((prev) => {
@@ -802,6 +855,13 @@ export default function App() {
         <Text style={styles.title}>下一班車</Text>
         <Text style={styles.subtitle}>港鐵 · 巴士 · 小巴 · 輕鐵 — 即時到站，每 30 秒自動更新</Text>
       </View>
+      {tab === null ? (
+        <View style={styles.centerBox}>
+          <ActivityIndicator size="large" color="#111" />
+          <Text style={styles.loadingText}>載入中…</Text>
+        </View>
+      ) : (
+        <>
       <View style={styles.tabBar}>
         {SHOW_MTR_TAB ? (
           <TouchableOpacity
@@ -830,7 +890,7 @@ export default function App() {
       {tab === 'mtr' && SHOW_MTR_TAB ? (
         <MtrTab />
       ) : tab === 'favorites' ? (
-        <FavoritesTab pinned={pinned} onTogglePin={togglePin} onMove={movePinned} />
+        <FavoritesTab pinned={pinned} onDelete={togglePin} onMove={movePinned} />
       ) : (
         <NearbyTab
           location={location}
@@ -840,7 +900,10 @@ export default function App() {
           onDemoLocation={useDemoLocation}
           pinned={pinned}
           onTogglePin={togglePin}
+          pinLimitHit={pinLimitHit}
         />
+      )}
+        </>
       )}
     </SafeAreaView>
   );
@@ -1012,6 +1075,33 @@ const styles = StyleSheet.create({
   moveButton: { paddingVertical: 6, paddingHorizontal: 6 },
   moveText: { fontSize: 20, fontWeight: 'bold', color: '#333' },
   moveTextDisabled: { color: '#CCC' },
+  favToolbar: { flexDirection: 'row', gap: 8, marginBottom: 12 },
+  toolButton: {
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#CCC',
+    borderRadius: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+  },
+  toolButtonText: { fontSize: 15, fontWeight: 'bold', color: '#333' },
+  favCard: {
+    backgroundColor: '#fff',
+    borderRadius: 12,
+    marginBottom: 8,
+    overflow: 'hidden',
+  },
+  favHeader: { flexDirection: 'row', alignItems: 'center', paddingVertical: 12, paddingHorizontal: 12 },
+  favBoard: {
+    backgroundColor: '#F2F2F2',
+    borderTopWidth: 1,
+    borderTopColor: '#EEE',
+    padding: 12,
+  },
+  chevron: { fontSize: 20, color: '#888', marginLeft: 8 },
+  deleteButton: { marginLeft: 4, paddingVertical: 6, paddingHorizontal: 8, borderRadius: 8 },
+  deleteText: { fontSize: 20 },
+  limitNote: { fontSize: 15, color: '#D43D2A', marginBottom: 8 },
   backLink: { fontSize: 16, color: '#0070C0', fontWeight: 'bold', marginBottom: 12 },
   detailHead: {
     flexDirection: 'row',
