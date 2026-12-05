@@ -1,4 +1,4 @@
-# 部署筆記 — 港鐵下一班車（web 版）
+# 部署筆記 — 下一班車（web 版）
 
 Live：https://storage.googleapis.com/mtr-next-train/index.html
 

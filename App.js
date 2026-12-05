@@ -26,8 +26,19 @@ import {
   formatDistance,
   lineName,
 } from './lib/nearby';
+import {
+  addPin,
+  isPinned,
+  loadPinned,
+  movePin,
+  pinKey,
+  removePin,
+  savePinned,
+} from './lib/pinned';
 
 const REFRESH_SECONDS = 30;
+// 港鐵 tab 暫時隱藏（code 留返喺度，開返只要改呢個 flag）
+const SHOW_MTR_TAB = false;
 // 試用位置：九龍塘站（stations-coords.json 嘅座標）
 const DEMO_LOCATION = { lat: 22.336809, lng: 114.177245, label: '九龍塘（試用位置）' };
 
@@ -478,6 +489,15 @@ function GmbBoard({ stop }) {
   );
 }
 
+// 按車站種類揀啱嘅班次板（附近 tab 同自選 tab 共用）
+function StopBoard({ stop }) {
+  if (stop.kind === 'mtr') return <MtrNearbyBoard station={stop} />;
+  if (stop.kind === 'kmb') return <KmbBoard stop={stop} />;
+  if (stop.kind === 'ctb') return <CtbBoard stop={stop} />;
+  if (stop.kind === 'lrt') return <LrtBoard stop={stop} />;
+  return <GmbBoard stop={stop} />;
+}
+
 function nearbySub(item) {
   if (item.kind === 'mtr') return item.lines.map(lineName).join(' · ');
   if (item.kind === 'lrt') {
@@ -490,24 +510,33 @@ function nearbySub(item) {
   return `${item.routes.slice(0, 4).join(' · ')}${item.routes.length > 4 ? ` 等 ${item.routes.length} 條綫` : ''}`;
 }
 
-function NearbyRow({ item, onPress }) {
+function NearbyRow({ item, pinned, onPress, onTogglePin }) {
   const color = MODE_COLOR[item.kind];
   return (
-    <TouchableOpacity style={styles.nearbyRow} onPress={onPress} activeOpacity={0.7}>
-      <View style={[styles.modeBadge, { backgroundColor: color }]}>
-        <Text style={styles.modeBadgeText}>{MODE_LABEL[item.kind]}</Text>
-      </View>
-      <View style={styles.nearbyMiddle}>
-        <Text style={styles.nearbyName}>{item.name}</Text>
-        <Text style={styles.nearbySub}>{nearbySub(item)}</Text>
-      </View>
-      <Text style={styles.nearbyDistance}>{formatDistance(item.distance)}</Text>
-    </TouchableOpacity>
+    <View style={styles.nearbyRow}>
+      <TouchableOpacity style={styles.nearbyMain} onPress={onPress} activeOpacity={0.7}>
+        <View style={[styles.modeBadge, { backgroundColor: color }]}>
+          <Text style={styles.modeBadgeText}>{MODE_LABEL[item.kind]}</Text>
+        </View>
+        <View style={styles.nearbyMiddle}>
+          <Text style={styles.nearbyName}>{item.name}</Text>
+          <Text style={styles.nearbySub}>{nearbySub(item)}</Text>
+        </View>
+        <Text style={styles.nearbyDistance}>{formatDistance(item.distance)}</Text>
+      </TouchableOpacity>
+      <TouchableOpacity
+        style={[styles.pinButton, pinned && styles.pinButtonPinned]}
+        onPress={onTogglePin}
+        activeOpacity={0.7}
+      >
+        <Text style={[styles.pinText, pinned && styles.pinTextActive]}>📌</Text>
+      </TouchableOpacity>
+    </View>
   );
 }
 
 // ---- 附近 tab ----
-function NearbyTab({ location, locState, locError, onRequestLocation, onDemoLocation }) {
+function NearbyTab({ location, locState, locError, onRequestLocation, onDemoLocation, pinned, onTogglePin }) {
   const [selected, setSelected] = useState(null);
 
   const nearby = useMemo(
@@ -573,17 +602,7 @@ function NearbyTab({ location, locState, locError, onRequestLocation, onDemoLoca
             </Text>
           </View>
         </View>
-        {selected.kind === 'mtr' ? (
-          <MtrNearbyBoard station={selected} />
-        ) : selected.kind === 'kmb' ? (
-          <KmbBoard stop={selected} />
-        ) : selected.kind === 'ctb' ? (
-          <CtbBoard stop={selected} />
-        ) : selected.kind === 'lrt' ? (
-          <LrtBoard stop={selected} />
-        ) : (
-          <GmbBoard stop={selected} />
-        )}
+        <StopBoard stop={selected} />
         <Text style={styles.footer}>{FOOTER_TEXT}</Text>
       </ScrollView>
     );
@@ -615,7 +634,9 @@ function NearbyTab({ location, locState, locError, onRequestLocation, onDemoLoca
           <NearbyRow
             key={`${item.kind}-${item.id}`}
             item={item}
+            pinned={isPinned(pinned, item)}
             onPress={() => setSelected(item)}
+            onTogglePin={() => onTogglePin(item)}
           />
         ))
       )}
@@ -624,12 +645,124 @@ function NearbyTab({ location, locState, locError, onRequestLocation, onDemoLoca
   );
 }
 
-// ---- 主程式：兩個 tab ----
+// ---- 自選 tab：pinned 嘅車站，按儲存次序排，可以調位 ----
+// 距離係 pin 嗰陣嘅數，之後可能過時，所以呢個 tab 唔顯示距離。
+function FavoritesTab({ pinned, onTogglePin, onMove }) {
+  const [selectedKey, setSelectedKey] = useState(null);
+  const selected = selectedKey
+    ? pinned.find((p) => pinKey(p) === selectedKey)
+    : null;
+
+  if (selected) {
+    const color = MODE_COLOR[selected.kind];
+    return (
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
+        <TouchableOpacity onPress={() => setSelectedKey(null)} activeOpacity={0.7}>
+          <Text style={styles.backLink}>‹ 返回自選車站</Text>
+        </TouchableOpacity>
+        <View style={styles.detailHead}>
+          <View style={[styles.modeBadge, { backgroundColor: color }]}>
+            <Text style={styles.modeBadgeText}>{MODE_LABEL[selected.kind]}</Text>
+          </View>
+          <View style={styles.nearbyMiddle}>
+            <Text style={styles.detailName}>{selected.name}</Text>
+            <Text style={styles.nearbySub}>{nearbySub(selected)}</Text>
+          </View>
+        </View>
+        <StopBoard stop={selected} />
+        <Text style={styles.footer}>{FOOTER_TEXT}</Text>
+      </ScrollView>
+    );
+  }
+
+  return (
+    <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
+      {pinned.length === 0 ? (
+        <View style={styles.centerBox}>
+          <Text style={styles.nearbyPrompt}>
+            未有自選車站。喺「附近」撳車站右邊嘅 📌，就可以將佢加到呢度。
+          </Text>
+        </View>
+      ) : (
+        pinned.map((item, index) => {
+          const color = MODE_COLOR[item.kind];
+          return (
+            <View key={pinKey(item)} style={styles.nearbyRow}>
+              <TouchableOpacity
+                style={styles.nearbyMain}
+                onPress={() => setSelectedKey(pinKey(item))}
+                activeOpacity={0.7}
+              >
+                <View style={[styles.modeBadge, { backgroundColor: color }]}>
+                  <Text style={styles.modeBadgeText}>{MODE_LABEL[item.kind]}</Text>
+                </View>
+                <View style={styles.nearbyMiddle}>
+                  <Text style={styles.nearbyName}>{item.name}</Text>
+                  <Text style={styles.nearbySub}>{nearbySub(item)}</Text>
+                </View>
+              </TouchableOpacity>
+              <View style={styles.favButtons}>
+                <TouchableOpacity
+                  style={styles.moveButton}
+                  onPress={() => onMove(index, -1)}
+                  disabled={index === 0}
+                  activeOpacity={0.7}
+                >
+                  <Text style={[styles.moveText, index === 0 && styles.moveTextDisabled]}>↑</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.moveButton}
+                  onPress={() => onMove(index, 1)}
+                  disabled={index === pinned.length - 1}
+                  activeOpacity={0.7}
+                >
+                  <Text style={[styles.moveText, index === pinned.length - 1 && styles.moveTextDisabled]}>↓</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.pinButton, styles.pinButtonPinned]}
+                  onPress={() => onTogglePin(item)}
+                  activeOpacity={0.7}
+                >
+                  <Text style={[styles.pinText, styles.pinTextActive]}>📌</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          );
+        })
+      )}
+      <Text style={styles.footer}>{FOOTER_TEXT}</Text>
+    </ScrollView>
+  );
+}
+
+// ---- 主程式：附近 + 自選 tab（港鐵 tab 用 SHOW_MTR_TAB 隱藏咗） ----
 export default function App() {
-  const [tab, setTab] = useState('mtr');
+  const [tab, setTab] = useState('nearby');
   const [location, setLocation] = useState(null);
   const [locState, setLocState] = useState('idle');
   const [locError, setLocError] = useState(null);
+  const [pinned, setPinned] = useState([]);
+
+  useEffect(() => {
+    loadPinned().then(setPinned);
+  }, []);
+
+  const togglePin = useCallback(async (item) => {
+    setPinned((prev) => {
+      const next = isPinned(prev, item) ? removePin(prev, item) : addPin(prev, item);
+      savePinned(next);
+      return next;
+    });
+  }, []);
+
+  const movePinned = useCallback(async (index, dir) => {
+    setPinned((prev) => {
+      const next = movePin(prev, index, dir);
+      if (next === prev) return prev;
+      savePinned(next);
+      return next;
+    });
+  }, []);
 
   const requestLocation = useCallback(async () => {
     setLocState('loading');
@@ -670,13 +803,15 @@ export default function App() {
         <Text style={styles.subtitle}>港鐵 · 巴士 · 小巴 · 輕鐵 — 即時到站，每 30 秒自動更新</Text>
       </View>
       <View style={styles.tabBar}>
-        <TouchableOpacity
-          style={[styles.tab, tab === 'mtr' && styles.tabActive]}
-          onPress={() => setTab('mtr')}
-          activeOpacity={0.7}
-        >
-          <Text style={[styles.tabText, tab === 'mtr' && styles.tabTextActive]}>港鐵</Text>
-        </TouchableOpacity>
+        {SHOW_MTR_TAB ? (
+          <TouchableOpacity
+            style={[styles.tab, tab === 'mtr' && styles.tabActive]}
+            onPress={() => setTab('mtr')}
+            activeOpacity={0.7}
+          >
+            <Text style={[styles.tabText, tab === 'mtr' && styles.tabTextActive]}>港鐵</Text>
+          </TouchableOpacity>
+        ) : null}
         <TouchableOpacity
           style={[styles.tab, tab === 'nearby' && styles.tabActive]}
           onPress={() => setTab('nearby')}
@@ -684,9 +819,18 @@ export default function App() {
         >
           <Text style={[styles.tabText, tab === 'nearby' && styles.tabTextActive]}>附近</Text>
         </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.tab, tab === 'favorites' && styles.tabActive]}
+          onPress={() => setTab('favorites')}
+          activeOpacity={0.7}
+        >
+          <Text style={[styles.tabText, tab === 'favorites' && styles.tabTextActive]}>自選</Text>
+        </TouchableOpacity>
       </View>
-      {tab === 'mtr' ? (
+      {tab === 'mtr' && SHOW_MTR_TAB ? (
         <MtrTab />
+      ) : tab === 'favorites' ? (
+        <FavoritesTab pinned={pinned} onTogglePin={togglePin} onMove={movePinned} />
       ) : (
         <NearbyTab
           location={location}
@@ -694,6 +838,8 @@ export default function App() {
           locError={locError}
           onRequestLocation={requestLocation}
           onDemoLocation={useDemoLocation}
+          pinned={pinned}
+          onTogglePin={togglePin}
         />
       )}
     </SafeAreaView>
@@ -852,6 +998,20 @@ const styles = StyleSheet.create({
   nearbyName: { fontSize: 18, fontWeight: 'bold', color: '#111' },
   nearbySub: { fontSize: 13, color: '#888', marginTop: 3 },
   nearbyDistance: { fontSize: 16, fontWeight: 'bold', color: '#333', marginLeft: 8 },
+  nearbyMain: { flex: 1, flexDirection: 'row', alignItems: 'center' },
+  pinButton: {
+    marginLeft: 8,
+    paddingVertical: 6,
+    paddingHorizontal: 8,
+    borderRadius: 8,
+  },
+  pinButtonPinned: { backgroundColor: '#FFF3C4' },
+  pinText: { fontSize: 22, opacity: 0.35 },
+  pinTextActive: { opacity: 1 },
+  favButtons: { flexDirection: 'row', alignItems: 'center' },
+  moveButton: { paddingVertical: 6, paddingHorizontal: 6 },
+  moveText: { fontSize: 20, fontWeight: 'bold', color: '#333' },
+  moveTextDisabled: { color: '#CCC' },
   backLink: { fontSize: 16, color: '#0070C0', fontWeight: 'bold', marginBottom: 12 },
   detailHead: {
     flexDirection: 'row',
