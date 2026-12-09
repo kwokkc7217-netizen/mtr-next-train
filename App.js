@@ -6,6 +6,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -25,6 +26,7 @@ import {
   findNearby,
   formatDistance,
   lineName,
+  matchesRoute,
 } from './lib/nearby';
 import {
   MAX_PINS,
@@ -539,18 +541,28 @@ function NearbyRow({ item, pinned, onPress, onTogglePin }) {
 // ---- 附近 tab ----
 function NearbyTab({ location, locState, locError, onRequestLocation, onDemoLocation, pinned, onTogglePin, pinLimitHit }) {
   const [selected, setSelected] = useState(null);
+  const [query, setQuery] = useState('');
 
-  const nearby = useMemo(
-    () => (location ? findNearby(location.lat, location.lng, 500, 20) : []),
+  // 500 米內嘅站：平時顯示頭 20 個；搜尋路綫編號嗰陣用成個池（100 個）嚟篩，
+  // 等唔會因為排第 21 個而搵唔到。
+  const nearbyAll = useMemo(
+    () => (location ? findNearby(location.lat, location.lng, 500, 100) : []),
     [location],
   );
+  const nearby = nearbyAll.slice(0, 20);
   const fallback = useMemo(
     () =>
-      location && nearby.length === 0
+      location && nearbyAll.length === 0
         ? findNearby(location.lat, location.lng, 2000, 5)
         : [],
-    [location, nearby.length],
+    [location, nearbyAll.length],
   );
+
+  // 搜尋嗰陣只睇 500 米池；唔搜尋就照舊顯示 nearby／fallback。
+  const routeQuery = query.trim().toUpperCase();
+  const displayList = routeQuery
+    ? nearbyAll.filter((item) => matchesRoute(item, routeQuery))
+    : (nearby.length ? nearby : fallback);
 
   if (!location) {
     return (
@@ -587,6 +599,7 @@ function NearbyTab({ location, locState, locError, onRequestLocation, onDemoLoca
 
   if (selected) {
     const color = MODE_COLOR[selected.kind];
+    const selectedPinned = isPinned(pinned, selected);
     return (
       <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
         <TouchableOpacity onPress={() => setSelected(null)} activeOpacity={0.7}>
@@ -602,31 +615,82 @@ function NearbyTab({ location, locState, locError, onRequestLocation, onDemoLoca
               {nearbySub(selected)} · {formatDistance(selected.distance)}
             </Text>
           </View>
+          <TouchableOpacity
+            style={[styles.pinButton, selectedPinned && styles.pinButtonPinned]}
+            onPress={() => onTogglePin(selected)}
+            activeOpacity={0.7}
+          >
+            <Text style={[styles.pinText, selectedPinned && styles.pinTextActive]}>📌</Text>
+          </TouchableOpacity>
         </View>
+        {pinLimitHit ? (
+          <Text style={styles.limitNote}>最多 pin 30 個 — 刪走一個自選車站先可以再 pin。</Text>
+        ) : null}
         <StopBoard stop={selected} />
         <Text style={styles.footer}>{FOOTER_TEXT}</Text>
       </ScrollView>
     );
   }
 
-  const list = nearby.length ? nearby : fallback;
   return (
     <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
       <View style={styles.locationBar}>
-        <Text style={styles.locationText}>
-          📍 {location.label || '你嘅位置'}
-        </Text>
-        <TouchableOpacity onPress={onRequestLocation} activeOpacity={0.7}>
-          <Text style={styles.relocateText}>重新定位</Text>
+        <View style={styles.locationLeft}>
+          <Text style={styles.locationText}>
+            📍 {location.label || '你嘅位置'}
+          </Text>
+          {location.accuracy != null && location.timestamp ? (
+            <Text style={styles.locationSub}>
+              準確度 ±{Math.round(location.accuracy)} 米 · {formatClock(new Date(location.timestamp))}
+            </Text>
+          ) : null}
+        </View>
+        <TouchableOpacity
+          onPress={onRequestLocation}
+          disabled={locState === 'loading'}
+          activeOpacity={0.7}
+        >
+          <Text style={styles.relocateText}>
+            {locState === 'loading' ? '定位中…' : '重新定位'}
+          </Text>
         </TouchableOpacity>
       </View>
+      {locError ? <Text style={styles.locErrorText}>{locError}</Text> : null}
       {pinLimitHit ? (
         <Text style={styles.limitNote}>最多 pin 30 個 — 刪走一個自選車站先可以再 pin。</Text>
       ) : null}
-      {nearby.length === 0 && fallback.length > 0 ? (
+      <View style={styles.searchBox}>
+        <TextInput
+          style={styles.searchInput}
+          value={query}
+          onChangeText={setQuery}
+          placeholder="輸入巴士路線編號，例如 63X"
+          placeholderTextColor="#999"
+          autoCapitalize="characters"
+          autoCorrect={false}
+          returnKeyType="search"
+          clearButtonMode="while-editing"
+        />
+        {query.length > 0 ? (
+          <TouchableOpacity onPress={() => setQuery('')} activeOpacity={0.7}>
+            <Text style={styles.searchClear}>✕</Text>
+          </TouchableOpacity>
+        ) : null}
+      </View>
+      {routeQuery ? (
+        <Text style={styles.searchCount}>搵到 {displayList.length} 個站</Text>
+      ) : null}
+      {!routeQuery && nearby.length === 0 && fallback.length > 0 ? (
         <Text style={styles.fallbackNote}>500 米內冇車站，顯示 2 公里內最近嘅：</Text>
       ) : null}
-      {list.length === 0 ? (
+      {routeQuery && displayList.length === 0 ? (
+        <View style={styles.centerBox}>
+          <Text style={styles.errorText}>附近 500 米內搵唔到行駛 {routeQuery} 嘅車站。</Text>
+          <TouchableOpacity style={styles.secondaryButton} onPress={() => setQuery('')}>
+            <Text style={styles.secondaryButtonText}>清除搜尋</Text>
+          </TouchableOpacity>
+        </View>
+      ) : displayList.length === 0 ? (
         <View style={styles.centerBox}>
           <Text style={styles.errorText}>附近 2 公里內都搵唔到車站。</Text>
           <TouchableOpacity style={styles.secondaryButton} onPress={onDemoLocation}>
@@ -634,7 +698,7 @@ function NearbyTab({ location, locState, locError, onRequestLocation, onDemoLoca
           </TouchableOpacity>
         </View>
       ) : (
-        list.map((item) => (
+        displayList.map((item) => (
           <NearbyRow
             key={`${item.kind}-${item.id}`}
             item={item}
@@ -817,6 +881,10 @@ export default function App() {
     });
   }, []);
 
+  // SDK 58 嘅 getCurrentPositionAsync 冇 timeout option，所以用 Promise.race
+  // 自己加 10 秒上限：超時就報錯、保留舊列表，唔會撳完掣完全冇反應。
+  // 用 Accuracy.High（誤差約 10 米）等重新定位準啲；準確度同時間一齊存起，
+  // 等用戶睇得出個位置係咪新鮮（地下／室內攞到舊位置嗰陣好重要）。
   const requestLocation = useCallback(async () => {
     setLocState('loading');
     setLocError(null);
@@ -827,13 +895,28 @@ export default function App() {
         setLocError('未授權定位。撳「再試一次」授權，或者用試用位置。');
         return;
       }
-      const pos = await Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.Balanced,
+      let timeoutId;
+      const timeout = new Promise((_, reject) => {
+        timeoutId = setTimeout(
+          () => reject(new Error('定位超時（10 秒），請去空曠地方再試，或者用試用位置。')),
+          10000,
+        );
       });
+      let pos;
+      try {
+        pos = await Promise.race([
+          Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High }),
+          timeout,
+        ]);
+      } finally {
+        clearTimeout(timeoutId);
+      }
       setLocation({
         lat: pos.coords.latitude,
         lng: pos.coords.longitude,
         label: '你嘅位置',
+        accuracy: pos.coords.accuracy,
+        timestamp: pos.timestamp,
       });
       setLocState('ok');
     } catch (e) {
@@ -1036,8 +1119,22 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 12,
   },
+  locationLeft: { flex: 1, marginRight: 8 },
   locationText: { fontSize: 15, color: '#333', fontWeight: 'bold' },
+  locationSub: { fontSize: 13, color: '#888', marginTop: 2 },
+  locErrorText: { fontSize: 14, color: '#D43D2A', lineHeight: 20, marginBottom: 8 },
   relocateText: { fontSize: 15, color: '#0070C0', fontWeight: 'bold' },
+  searchBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#fff',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    marginBottom: 12,
+  },
+  searchInput: { flex: 1, fontSize: 17, color: '#111', paddingVertical: 12 },
+  searchClear: { fontSize: 18, color: '#888', paddingHorizontal: 6 },
+  searchCount: { fontSize: 14, color: '#666', marginBottom: 8 },
   fallbackNote: { fontSize: 15, color: '#B26A00', marginBottom: 8 },
   nearbyRow: {
     flexDirection: 'row',
