@@ -1,4 +1,4 @@
-# mtr-next-train
+# hk-next
 
 下一班車 (Next Station), a next-departures app for Hong Kong transport. One React Native codebase for web, Android, and iOS.
 
